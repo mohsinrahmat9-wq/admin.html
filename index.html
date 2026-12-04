@@ -4,7 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Admin Panel - Job for Students</title>
-  <script src="https://unpkg.com"></script>
   <style>
     * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, sans-serif; }
     body { background: #f1f5f9; margin: 0; padding: 20px; }
@@ -62,20 +61,12 @@
 </div>
 
 <script>
-  const SUPABASE_URL = 'https://iqyelzotbfvfarhveodk.supabase.co';
+  const SUPABASE_URL = 'https://supabase.co';
   const SUPABASE_KEY = 'sb_publishable_E-0Trbbrf6c-2ZftAfyrgg_z1qukfEP';
-  
-  let supabaseClient = null;
-  if (window.supabase) {
-    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-  } else {
-    document.getElementById('loginError').textContent = 'Error: Supabase library load nahi hui. Internet check karein.';
-  }
+  let accessToken = localStorage.getItem('sb_admin_token') || '';
 
-  async function checkSession() {
-    if (!supabaseClient) return;
-    const { data: { session } } = await supabaseClient.auth.getSession();
-    if (session) {
+  function checkSession() {
+    if (accessToken) {
       document.getElementById('loginBox').style.display = 'none';
       document.getElementById('dashboard').style.display = 'block';
       loadApplications();
@@ -88,11 +79,6 @@
     const loginBtn = document.getElementById('loginBtn');
     errorBox.textContent = '';
 
-    if (!supabaseClient) {
-      errorBox.textContent = 'System error: Supabase connect nahi ho saka.';
-      return;
-    }
-
     const email = document.getElementById('adminEmail').value.trim();
     const password = document.getElementById('adminPassword').value;
 
@@ -100,62 +86,99 @@
     loginBtn.textContent = 'Checking... Please wait';
 
     try {
-      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-      if (error) {
-        errorBox.textContent = 'Login Failed: ' + error.message;
+      const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ email, password })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        errorBox.textContent = 'Login Failed: ' + (data.error_description || data.msg || 'Email ya Password ghalat hai');
       } else {
+        accessToken = data.access_token;
+        localStorage.setItem('sb_admin_token', accessToken);
         checkSession();
       }
     } catch (err) {
-      errorBox.textContent = 'Error: ' + err.message;
+      errorBox.textContent = 'Network Error: ' + err.message;
     } finally {
       loginBtn.disabled = false;
       loginBtn.textContent = 'Login to Dashboard';
     }
   }
 
-  async function logoutAdmin() {
-    await supabaseClient.auth.signOut();
+  function logoutAdmin() {
+    localStorage.removeItem('sb_admin_token');
     location.reload();
   }
 
   async function loadApplications() {
-    const { data, error } = await supabaseClient
-      .from('student_applications')
-      .select('*')
-      .order('created_at', { ascending: false });
-
     const tbody = document.getElementById('applicationsTable');
-    if (error) {
-      tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Error: ${error.message}</td></tr>`;
-      return;
-    }
+    try {
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/student_applications?select=*&order=created_at.desc`, {
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Authorization': `Bearer ${accessToken}`
+        }
+      });
 
-    if (!data || data.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6">ابھی تک کوئی درخواست موصول نہیں ہوئی۔</td></tr>`;
-      return;
-    }
+      if (response.status === 401) {
+        logoutAdmin();
+        return;
+      }
 
-    tbody.innerHTML = data.map(app => `
-      <tr>
-        <td>${new Date(app.created_at).toLocaleDateString()}</td>
-        <td><strong>${app.applicant_name}</strong></td>
-        <td>${app.job_title}</td>
-        <td>${app.mobile}</td>
-        <td>${app.email}</td>
-        <td><button class="dl-btn" onclick="downloadCV('${app.cv_url}')">Download CV</button></td>
-      </tr>
-    `).join('');
+      const data = await response.json();
+
+      if (!response.ok) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Error: ${data.message}</td></tr>`;
+        return;
+      }
+
+      if (!data || data.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6">ابھی تک کوئی درخواست موصول نہیں ہوئی۔</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = data.map(app => `
+        <tr>
+          <td>${new Date(app.created_at).toLocaleDateString()}</td>
+          <td><strong>${app.applicant_name}</strong></td>
+          <td>${app.job_title}</td>
+          <td>${app.mobile}</td>
+          <td>${app.email}</td>
+          <td><button class="dl-btn" onclick="downloadCV('${app.cv_url}')">Download CV</button></td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Error: ${err.message}</td></tr>`;
+    }
   }
 
   async function downloadCV(filePath) {
-    const { data, error } = await supabaseClient.storage
-      .from('cvs')
-      .createSignedUrl(filePath, 60);
-    if (error) {
-      alert('Download Error: ' + error.message);
-    } else {
-      window.open(data.signedUrl, '_blank');
+    try {
+      const response = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/cvs/${filePath}`, {
+        method: 'POST',
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ expiresIn: 60 })
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        alert('Download Error: ' + (data.message || 'File nahi mil saki'));
+      } else {
+        window.open(`${SUPABASE_URL}/storage/v1${data.signedURL}`, '_blank');
+      }
+    } catch (err) {
+      alert('Error: ' + err.message);
     }
   }
 
